@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from app.ai.llm_client import extract_lead_with_rag
 from app.ai.rules import detect_prompt_injection_heuristic, evaluate_lead
 from app.ai.schemas import LeadExtraction
 from app.config import get_settings
@@ -26,22 +27,7 @@ router = APIRouter(tags=["webhooks-and-leads"])
 
 TriageExtractorFn = Callable[[Session, str], tuple[LeadExtraction, bool]]
 
-
-def _default_fallback_extractor(_: Session, message: str) -> tuple[LeadExtraction, bool]:
-    injected = detect_prompt_injection_heuristic(message)
-    extraction = LeadExtraction(
-        intent="unknown",
-        urgency="medium",
-        company_size="unknown",
-        budget_signal="none",
-        prompt_injection_detected=injected,
-        cited_doc_ids=[],
-        summary=message[:240],
-    )
-    return extraction, True
-
-
-_triage_extractor: TriageExtractorFn = _default_fallback_extractor
+_triage_extractor: TriageExtractorFn = extract_lead_with_rag
 
 
 def set_triage_extractor(fn: TriageExtractorFn) -> None:
