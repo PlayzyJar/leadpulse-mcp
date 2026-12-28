@@ -39,7 +39,7 @@ class JsonFormatter(logging.Formatter):
             "message": record.getMessage(),
         }
         for key, value in record.__dict__.items():
-            if key not in _STANDARD_RECORD_KEYS and not key.startswith("_"):
+            if key not in _STANDARD_RECORD_KEYS and key not in payload and not key.startswith("_"):
                 payload[key] = value
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)

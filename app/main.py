@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.ai.schemas import RetrievedChunk
@@ -16,6 +16,8 @@ logger = get_logger("leadpulse.api")
 
 
 class RagSearchRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     query: str = Field(..., min_length=3, max_length=500)
     top_k: int = Field(default=4, ge=1, le=10)
 

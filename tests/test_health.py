@@ -1,8 +1,11 @@
 import json
 import logging
 
+import pytest
+from pydantic import ValidationError
 from sqlalchemy import inspect, text
 
+from app.config import Settings
 from app.db.session import get_engine
 from app.logging_config import JsonFormatter
 
@@ -50,11 +53,38 @@ def test_json_formatter_outputs_single_line_structured_json():
     )
     record.event_id = "evt-123"
     record.latency_ms = 42
+    record.timestamp = "spoofed-timestamp"
+    record.level = "CRITICAL"
+    record.logger = "spoofed.logger"
     rendered = formatter.format(record)
     assert "\n" not in rendered
     parsed = json.loads(rendered)
     assert parsed["message"] == "lead_triaged"
     assert parsed["level"] == "INFO"
+    assert parsed["logger"] == "leadpulse.test"
+    assert parsed["timestamp"] != "spoofed-timestamp"
     assert parsed["event_id"] == "evt-123"
     assert parsed["latency_ms"] == 42
     assert "timestamp" in parsed
+
+
+def test_settings_reject_blank_or_default_webhook_secret_outside_local_or_test(monkeypatch):
+    monkeypatch.delenv("WEBHOOK_SECRET", raising=False)
+
+    for bad_secret in ("", "   ", "dev-webhook-secret-change-me"):
+        with pytest.raises(ValidationError):
+            Settings(app_env="production", webhook_secret=bad_secret, _env_file=None)
+
+    prod_ok = Settings(
+        app_env="production",
+        webhook_secret="strong-prod-secret-value",
+        _env_file=None,
+    )
+    assert prod_ok.webhook_secret == "strong-prod-secret-value"
+
+    local_default = Settings(
+        app_env="local",
+        webhook_secret="dev-webhook-secret-change-me",
+        _env_file=None,
+    )
+    assert local_default.webhook_secret == "dev-webhook-secret-change-me"

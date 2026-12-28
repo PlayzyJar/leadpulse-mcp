@@ -16,9 +16,9 @@ from app.config import get_settings
 from app.db.models import KnowledgeChunk
 
 EMBEDDING_DIM = 768
-_TOKEN_RE = re.compile(r"[a-zA-Z0-9À-ÿ\-]{2,}")
+_TOKEN_RE = re.compile(r"[a-zA-Z0-9À-ÖØ-öø-ÿ\-]{2,}")
 # Strip hyphens and tsquery operators so inputs like "SLA-4H" never cause a syntax error.
-_FTS_TOKEN_RE = re.compile(r"[a-zA-Z0-9À-ÿ]{2,}")
+_FTS_TOKEN_RE = re.compile(r"[a-zA-Z0-9À-ÖØ-öø-ÿ]{2,}")
 
 
 class EmbeddingProvider(Protocol):
@@ -39,15 +39,26 @@ class DeterministicHashEmbeddingProvider:
             idx = int.from_bytes(digest[:4], "big") % EMBEDDING_DIM
             sign = 1.0 if digest[4] % 2 == 0 else -1.0
             vec[idx] += sign
-        norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+        norm = math.sqrt(sum(v * v for v in vec))
+        if norm == 0.0:
+            vec[0] = 1.0
+            return vec
         return [v / norm for v in vec]
 
 
 class GeminiEmbeddingProvider:
     """Google Gemini embedding provider targeting 768-dim vectors."""
 
-    def __init__(self, api_key: str, model: str = "gemini-embedding-001"):
-        self.client = genai.Client(api_key=api_key)
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-embedding-001",
+        timeout_ms: int = 15_000,
+    ):
+        self.client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=timeout_ms),
+        )
         self.model = model
 
     def embed(self, content: str) -> list[float]:

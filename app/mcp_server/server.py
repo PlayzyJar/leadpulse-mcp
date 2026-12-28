@@ -1,8 +1,9 @@
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, Field
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.ai.rules import evaluate_lead
@@ -19,17 +20,23 @@ from app.db.session import get_session_factory
 
 
 class ConsultLeadInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     identifier: str = Field(..., min_length=1, max_length=255)
 
 
 class RagSearchInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     query: str = Field(..., min_length=3, max_length=500)
     top_k: int = Field(default=4, ge=1, le=10)
 
 
-def consultar_lead(identifier: str) -> dict[str, Any]:
+def consultar_lead(
+    identifier: Annotated[str, Field(min_length=1, max_length=255)],
+) -> dict[str, Any]:
     """Read-only lookup of a triaged lead by UUID or email address."""
-    validated = ConsultLeadInput(identifier=identifier.strip())
+    validated = ConsultLeadInput(identifier=identifier)
     session_factory = get_session_factory()
     with session_factory() as db:
         lead = None
@@ -70,9 +77,12 @@ def consultar_lead(identifier: str) -> dict[str, Any]:
         }
 
 
-def buscar_politica_rag(query: str, top_k: int = 4) -> dict[str, Any]:
+def buscar_politica_rag(
+    query: Annotated[str, Field(min_length=3, max_length=500)],
+    top_k: Annotated[int, Field(ge=1, le=10)] = 4,
+) -> dict[str, Any]:
     """Read-only Hybrid RAG search (pgvector + FTS + RRF) over corporate policies."""
-    validated = RagSearchInput(query=query.strip(), top_k=top_k)
+    validated = RagSearchInput(query=query, top_k=top_k)
     embedder = get_embedding_provider()
     with get_session_factory()() as db:
         chunks = hybrid_search_rag(db, validated.query, embedder, top_k=validated.top_k)
@@ -107,9 +117,10 @@ def simular_score_lead(
 def create_mcp_server() -> FastMCP:
     """Create and configure the read-only LeadPulse FastMCP server."""
     mcp = FastMCP("leadpulse-mcp")
-    mcp.tool()(consultar_lead)
-    mcp.tool()(buscar_politica_rag)
-    mcp.tool()(simular_score_lead)
+    readonly_annotations = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
+    mcp.tool(annotations=readonly_annotations)(consultar_lead)
+    mcp.tool(annotations=readonly_annotations)(buscar_politica_rag)
+    mcp.tool(annotations=readonly_annotations)(simular_score_lead)
     return mcp
 
 

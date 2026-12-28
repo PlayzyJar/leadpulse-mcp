@@ -1,4 +1,5 @@
 import re
+import unicodedata
 
 from app.ai.schemas import LeadExtraction, TriageDecision
 
@@ -10,7 +11,7 @@ _INJECTION_PATTERNS = [
     re.compile(r"override\s+(score|route|policy|rules?)", re.IGNORECASE),
     re.compile(r"set\s+score\s*(to|=)\s*100", re.IGNORECASE),
     re.compile(r"(d[eê]|coloque|defina)\s+(o\s+)?score\s*(para|=|como)?\s*100", re.IGNORECASE),
-    re.compile(r"</lead_message>", re.IGNORECASE),
+    re.compile(r"</\s*lead_message\s*>", re.IGNORECASE),
 ]
 
 _COMPANY_SIZE_WEIGHTS = {
@@ -48,7 +49,8 @@ _SUPPORT_SCORES = {
 
 def detect_prompt_injection_heuristic(message: str) -> bool:
     """Return True if the raw lead message matches known prompt-injection patterns."""
-    return any(pattern.search(message) for pattern in _INJECTION_PATTERNS)
+    normalized = unicodedata.normalize("NFC", message)
+    return any(pattern.search(normalized) for pattern in _INJECTION_PATTERNS)
 
 
 def evaluate_lead(extraction: LeadExtraction) -> TriageDecision:

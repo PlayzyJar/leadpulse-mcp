@@ -1,7 +1,10 @@
 from pathlib import Path
 
+from google.genai import types
+
 from app.db.rag import (
     DeterministicHashEmbeddingProvider,
+    GeminiEmbeddingProvider,
     chunk_text,
     fuse_rrf,
     hybrid_search_rag,
@@ -90,3 +93,33 @@ def test_rag_search_validates_bounds_and_handles_hyphenated_codes(client, db_ses
         item["doc_id"] in {"policy-sla-enterprise", "policy-support-tiers"}
         for item in items
     )
+
+
+def test_rag_search_handles_unicode_math_operators_and_whitespace_strip(client, db_session):
+    embedder = DeterministicHashEmbeddingProvider()
+    ingest_directory(db_session, Path("knowledge_base"), embedder)
+
+    # × (U+00D7) and ÷ (U+00F7) must not leak into FTS OR-fallback tsquery
+    math_resp = client.post(
+        "/rag/search",
+        json={"query": "10×20 xyznotfound", "top_k": 3},
+    )
+    assert math_resp.status_code == 200
+
+    # Whitespace-only query must be stripped and rejected with 422
+    blank_resp = client.post("/rag/search", json={"query": "   ", "top_k": 3})
+    assert blank_resp.status_code == 422
+
+
+def test_gemini_embedding_provider_configures_http_timeout(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class _DummyClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("app.db.rag.genai.Client", _DummyClient)
+    GeminiEmbeddingProvider(api_key="test-key", model="gemini-embedding-001")
+
+    assert captured["api_key"] == "test-key"
+    assert captured["http_options"] == types.HttpOptions(timeout=15_000)

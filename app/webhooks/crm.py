@@ -141,7 +141,11 @@ def receive_crm_webhook(
             existing_lead = db.get(Lead, existing_event.lead_id)
             logger.info(
                 "webhook_duplicate_returned",
-                extra={"event_id": payload.event_id, "duplicate": True},
+                extra={
+                    "event_id": payload.event_id,
+                    "lead_id": str(existing_event.lead_id),
+                    "duplicate": True,
+                },
             )
             return WebhookResponse(
                 event_id=payload.event_id,
@@ -213,11 +217,17 @@ def receive_crm_webhook(
         db.commit()
         db.refresh(lead)
     except Exception:
-        db.rollback()
-        event_row = db.get(WebhookEvent, inserted_id)
-        if event_row is not None:
-            event_row.status = "failed"
-            db.commit()
+        try:
+            db.rollback()
+            event_row = db.get(WebhookEvent, inserted_id)
+            if event_row is not None:
+                event_row.status = "failed"
+                db.commit()
+        except Exception as mark_exc:
+            logger.warning(
+                "webhook_failure_status_update_failed",
+                extra={"event_id": payload.event_id, "error": str(mark_exc)},
+            )
         raise
 
     date_prefix = datetime.now(timezone.utc).strftime("%Y/%m/%d")

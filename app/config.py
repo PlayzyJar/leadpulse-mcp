@@ -1,6 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +22,18 @@ class Settings(BaseSettings):
     aws_region: str = "us-east-1"
     aws_s3_bucket: str = ""
     local_audit_dir: str = ".local_s3"
+
+    @model_validator(mode="after")
+    def validate_production_secrets(self) -> "Settings":
+        if self.app_env.strip().lower() not in {"local", "test"}:
+            if (
+                not self.webhook_secret.strip()
+                or self.webhook_secret == "dev-webhook-secret-change-me"
+            ):
+                raise ValueError(
+                    "WEBHOOK_SECRET must be set to a strong non-default secret outside local/test."
+                )
+        return self
 
 
 @lru_cache(maxsize=1)

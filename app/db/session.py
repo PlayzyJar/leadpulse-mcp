@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Generator
 from functools import lru_cache
 
@@ -6,6 +7,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
 from app.db.models import Base
+
+logger = logging.getLogger("leadpulse.db")
 
 
 @lru_cache(maxsize=1)
@@ -37,7 +40,8 @@ def check_db_health(engine: Engine | None = None) -> bool:
         with target.connect() as conn:
             conn.execute(text("SELECT 1"))
         return True
-    except Exception:
+    except Exception as exc:
+        logger.warning("database_healthcheck_error", extra={"error": str(exc)})
         return False
 
 

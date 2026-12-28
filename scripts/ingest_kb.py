@@ -3,9 +3,9 @@ from pathlib import Path
 
 
 def main() -> None:
-    repo_root = str(Path(__file__).resolve().parent.parent)
-    if repo_root not in sys.path:
-        sys.path.insert(0, repo_root)
+    repo_root = Path(__file__).resolve().parent.parent
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
 
     from app.db.rag import get_embedding_provider, ingest_directory
     from app.db.session import get_session_factory, init_db
@@ -13,7 +13,7 @@ def main() -> None:
     init_db()
     embedder = get_embedding_provider()
     with get_session_factory()() as db:
-        count = ingest_directory(db, Path("knowledge_base"), embedder)
+        count = ingest_directory(db, repo_root / "knowledge_base", embedder)
     print(f"Indexed {count} knowledge chunks into PostgreSQL + pgvector.")
 
 

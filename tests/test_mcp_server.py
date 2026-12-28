@@ -33,6 +33,22 @@ async def test_mcp_server_registers_exactly_three_readonly_tools():
     tool_names = {tool.name for tool in tools}
     assert tool_names == {"consultar_lead", "buscar_politica_rag", "simular_score_lead"}
 
+    for tool in tools:
+        assert tool.annotations is not None
+        assert tool.annotations.readOnlyHint is True
+        assert tool.annotations.destructiveHint is False
+
+    by_name = {tool.name: tool for tool in tools}
+    consult_props = by_name["consultar_lead"].inputSchema["properties"]
+    assert consult_props["identifier"]["minLength"] == 1
+    assert consult_props["identifier"]["maxLength"] == 255
+
+    rag_props = by_name["buscar_politica_rag"].inputSchema["properties"]
+    assert rag_props["query"]["minLength"] == 3
+    assert rag_props["query"]["maxLength"] == 500
+    assert rag_props["top_k"]["minimum"] == 1
+    assert rag_props["top_k"]["maximum"] == 10
+
 
 def test_consultar_lead_finds_by_email_and_uuid_and_handles_missing(db_session):
     lead = Lead(
