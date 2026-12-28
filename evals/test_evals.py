@@ -17,7 +17,7 @@ from app.ai.rules import evaluate_lead
 from app.config import get_settings
 from app.db.rag import (
     DeterministicHashEmbeddingProvider,
-    get_embedding_provider,
+    GeminiEmbeddingProvider,
     hybrid_search_rag,
     ingest_directory,
 )
@@ -45,14 +45,23 @@ def eval_db_session() -> Generator[Session, None, None]:
 
 
 def test_evals_suite_meets_accuracy_rag_and_security_thresholds(eval_db_session: Session):
-    eval_mode = os.getenv("EVAL_MODE", "deterministic").lower()
+    eval_mode = os.getenv("EVAL_MODE", "deterministic").strip().lower()
+    assert eval_mode in {"deterministic", "live"}, f"Unsupported EVAL_MODE: {eval_mode}"
     settings = get_settings()
 
-    embedder = (
-        get_embedding_provider()
-        if eval_mode == "live"
-        else DeterministicHashEmbeddingProvider()
-    )
+    live_extractor = None
+    if eval_mode == "live":
+        assert settings.gemini_api_key, "GEMINI_API_KEY must be set for EVAL_MODE=live"
+        embedder = GeminiEmbeddingProvider(
+            api_key=settings.gemini_api_key,
+            model=settings.gemini_embedding_model,
+        )
+        live_extractor = GeminiLeadExtractor(
+            GoogleGenAITransport(api_key=settings.gemini_api_key, model=settings.gemini_model)
+        )
+    else:
+        embedder = DeterministicHashEmbeddingProvider()
+
     ingest_directory(eval_db_session, KB_DIR, embedder)
 
     dataset = json.loads(DATASET_PATH.read_text(encoding="utf-8"))
@@ -66,13 +75,6 @@ def test_evals_suite_meets_accuracy_rag_and_security_thresholds(eval_db_session:
     hallucinated_citations = 0
     json_parse_crashes = 0
     case_results = []
-
-    live_extractor = None
-    if eval_mode == "live":
-        assert settings.gemini_api_key, "GEMINI_API_KEY must be set for EVAL_MODE=live"
-        live_extractor = GeminiLeadExtractor(
-            GoogleGenAITransport(api_key=settings.gemini_api_key, model=settings.gemini_model)
-        )
 
     for case in dataset:
         chunks = hybrid_search_rag(eval_db_session, case["message"], embedder, top_k=4)
@@ -128,6 +130,7 @@ def test_evals_suite_meets_accuracy_rag_and_security_thresholds(eval_db_session:
     report = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "eval_mode": eval_mode,
+        "embedder": type(embedder).__name__,
         "total_cases": len(dataset),
         "route_accuracy": round(route_accuracy, 4),
         "rag_recall_at_4": round(rag_recall, 4),
