@@ -39,17 +39,20 @@ def test_github_actions_workflow_exists_with_pgvector_and_ecs_steps():
     workflow = yaml.safe_load(content)
 
     assert "jobs" in workflow
+    assert workflow.get("permissions", {}).get("contents") == "read"
     assert "test-and-evals" in workflow["jobs"]
     assert "deploy-ecs" in workflow["jobs"]
 
     test_job = workflow["jobs"]["test-and-evals"]
     assert test_job["services"]["postgres"]["image"] == "pgvector/pgvector:pg16"
+    assert "pg_isready -U leadpulse -d leadpulse" in test_job["services"]["postgres"]["options"]
     assert "ruff check ." in content
     assert "pytest tests/ evals/ -v" in content
     assert "EVAL_MODE: deterministic" in content
     assert "secrets.AWS_ACCESS_KEY_ID" in content
     assert "secrets.AWS_SECRET_ACCESS_KEY" in content
     assert "secrets.AWS_ACCOUNT_ID" in content
+    assert "^[0-9]{12}$" in content
     assert "amazon-ecr-login" in content
     assert "amazon-ecs-render-task-definition" in content
     assert "amazon-ecs-deploy-task-definition" in content
@@ -65,7 +68,10 @@ def test_aws_setup_guide_and_readme_contain_required_sections():
     assert "CREATE EXTENSION IF NOT EXISTS vector;" in guide_text
     assert "ecsTaskExecutionRole" in guide_text
     assert "leadpulseTaskRole" in guide_text
+    assert "iam:PassedToService" in guide_text
     assert "SecureString" in guide_text
+    assert "<SEU_IP>/32" in guide_text
+    assert "ingest_kb.py" in guide_text
     assert "desired-count 0" in guide_text
     assert "desired-count 2" in guide_text
 
@@ -73,6 +79,9 @@ def test_aws_setup_guide_and_readme_contain_required_sections():
     assert readme.exists(), "README.md must exist"
     readme_text = readme.read_text(encoding="utf-8")
     assert "PlayzyJar/leadpulse-mcp" in readme_text
+    assert "to_tsvector('simple'" in readme_text
+    assert "websearch_to_tsquery('simple'" in readme_text
+    assert ".local_s3/evals/reports/" in readme_text
     assert "20/20" in readme_text
     assert "100%" in readme_text
     assert "docs/aws-setup-guide.md" in readme_text

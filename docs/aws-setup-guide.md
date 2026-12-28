@@ -14,7 +14,7 @@ Este guia foi escrito para quem está subindo uma aplicação Python/FastAPI com
 ## Pré-requisitos locais
 
 1. Conta AWS ativa e **AWS CLI v2** instalada e autenticada (`aws sts get-caller-identity`).
-2. > **Dica para Windows:** Os blocos de comandos abaixo usam sintaxe **Bash**. Se você estiver no Windows, a forma mais simples e sem erros é rodar os comandos diretamente no **AWS CloudShell** (ícone `>_` no canto superior direito do Console AWS) ou no **Git Bash / WSL**.
+2. > **Dica para Windows / CloudShell:** Os blocos de comandos abaixo usam sintaxe **Bash**. Se você estiver no Windows, a forma mais simples e sem erros é rodar os comandos diretamente no **AWS CloudShell** (ícone `>_` no canto superior direito do Console AWS) ou no **Git Bash / WSL**. Se usar o CloudShell, clone o repositório antes (`git clone https://github.com/PlayzyJar/leadpulse-mcp.git && cd leadpulse-mcp`) para ter `infra/ecs-task-definition.json` e `scripts/` disponíveis localmente.
 3. Defina as variáveis de ambiente abaixo para reaproveitar todos os comandos sem erro de digitação:
 
 **Bash (AWS CloudShell / Git Bash / WSL / Linux / macOS):**
@@ -164,7 +164,12 @@ Crie `github-actions-ecs-policy.json` substituindo `ACCOUNT_ID` pelo seu `AWS_AC
       "Resource": [
         "arn:aws:iam::ACCOUNT_ID:role/ecsTaskExecutionRole",
         "arn:aws:iam::ACCOUNT_ID:role/leadpulseTaskRole"
-      ]
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ecs-tasks.amazonaws.com"
+        }
+      }
     }
   ]
 }
@@ -230,12 +235,16 @@ SG_ID=$(aws ec2 create-security-group \
   --description "Allow HTTP 8000 to LeadPulse MCP Fargate" \
   --vpc-id "$VPC_ID" \
   --query "GroupId" --output text)
+```
 
+> **Aviso de segurança (HTTP sem TLS):** Como a tarefa Fargate expõe a porta `8000` em HTTP puro (sem ALB/TLS neste setup enxuto de portfólio) e os endpoints de leitura `/leads` e `/rag/search` não exigem token de sessão, restrinja o `--cidr` abaixo ao seu próprio IP público (`<SEU_IP>/32`, consultável via `curl -s https://checkip.amazonaws.com`) durante testes manuais em vez de deixar `0.0.0.0/0` aberto. Em produção real, coloque um Application Load Balancer com HTTPS/TLS ou VPN na frente do serviço.
+
+```bash
 aws ec2 authorize-security-group-ingress \
   --group-id "$SG_ID" \
   --protocol tcp \
   --port 8000 \
-  --cidr 0.0.0.0/0
+  --cidr "<SEU_IP>/32"
 ```
 
 ### 4.3. Registrar Task Definition inicial e criar o ECS Service (iniciando em 0 para não gastar)
@@ -274,19 +283,27 @@ Ao fazer `git push origin main`:
 1. O job `test-and-evals` roda `ruff check .` e `pytest tests/ evals/ -v` com `pgvector/pgvector:pg16`.
 2. Se tudo passar, o job `deploy-ecs` constrói a imagem Docker, faz push para o ECR e atualiza o ECS Service (`wait-for-service-stability: true`).
 
-### Subir para produção e testar `/health`, Webhook, CloudWatch e Escala (`desired-count 2`)
+### Subir para produção, popular o RAG e testar `/health`, Webhook, CloudWatch e Escala (`desired-count 2`)
 
-1. Ligar **1 tarefa** no ECS:
+1. Ligar **1 tarefa** no ECS (o startup da API executa `init_db()` para criar as tabelas vazias no Neon/Supabase):
    ```bash
    aws ecs update-service --cluster leadpulse-mcp-cluster --service leadpulse-mcp-service --desired-count 1 --region us-east-1
    ```
-2. Descobrir o IP público da tarefa rodando no Console do **ECS → Cluster `leadpulse-mcp-cluster` → Service → Tasks → Network** (ou via CLI) e testar:
+2. **Popular a base vetorial do Hybrid RAG (obrigatório na primeira subida):** o `init_db()` cria apenas as tabelas vazias (`leads`, `webhook_events`, `knowledge_chunks`). Execute `scripts/ingest_kb.py` uma única vez apontando para a `DATABASE_URL` do Neon/Supabase com `EMBEDDING_PROVIDER=gemini` para gerar os **17 chunks** de políticas em `knowledge_chunks` com embeddings reais de 768 dimensões do Gemini:
+   ```bash
+   docker compose run --rm \
+     -e DATABASE_URL="postgresql+psycopg://USUARIO:SENHA@HOST:5432/BANCO?sslmode=require" \
+     -e EMBEDDING_PROVIDER=gemini \
+     -e GEMINI_API_KEY="SUA_CHAVE_GEMINI" \
+     api python scripts/ingest_kb.py
+   ```
+3. Descobrir o IP público da tarefa rodando no Console do **ECS → Cluster `leadpulse-mcp-cluster` → Service → Tasks → Network** (ou via CLI) e testar:
    ```bash
    curl http://SEU_IP_PUBLICO:8000/health
    python scripts/simulate_webhook.py --url http://SEU_IP_PUBLICO:8000/webhooks/crm --secret "SEU_WEBHOOK_SECRET" --scenario enterprise
    ```
-3. Conferir os **logs estruturados em JSON** no Console da AWS em **CloudWatch → Log groups → `/ecs/leadpulse-mcp`** e os arquivos gravados no bucket **S3**.
-4. **Demonstrar escala horizontal (2 containers em paralelo):**
+4. Conferir os **logs estruturados em JSON** no Console da AWS em **CloudWatch → Log groups → `/ecs/leadpulse-mcp`** e os arquivos gravados no bucket **S3**.
+5. **Demonstrar escala horizontal (2 containers em paralelo):**
    ```bash
    aws ecs update-service --cluster leadpulse-mcp-cluster --service leadpulse-mcp-service --desired-count 2 --region us-east-1
    ```

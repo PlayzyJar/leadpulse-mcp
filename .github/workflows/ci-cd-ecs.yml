@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 env:
   AWS_REGION: us-east-1
   ECR_REPOSITORY: leadpulse-mcp
@@ -28,7 +31,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U leadpulse -d leadpulse"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -102,9 +105,9 @@ jobs:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG -t $ECR_REGISTRY/$ECR_REPOSITORY:latest .
-          docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
-          docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
+          docker build -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" -t "$ECR_REGISTRY/$ECR_REPOSITORY:latest" .
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:latest"
           echo "image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Substitute AWS Account ID in task definition
@@ -112,7 +115,11 @@ jobs:
         env:
           AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
         run: |
-          sed -i "s/ACCOUNT_ID/${AWS_ACCOUNT_ID}/g" ${{ env.ECS_TASK_DEFINITION }}
+          if [[ ! "$AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]; then
+            echo "Invalid AWS_ACCOUNT_ID format (expected 12 digits)."
+            exit 1
+          fi
+          sed -i "s/ACCOUNT_ID/${AWS_ACCOUNT_ID}/g" "${{ env.ECS_TASK_DEFINITION }}"
 
       - name: Fill in the new image ID in the Amazon ECS task definition
         if: steps.check_aws.outputs.configured == 'true'

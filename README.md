@@ -39,11 +39,11 @@ flowchart LR
 ## Decisões de Engenharia (Arquitetura & Trade-offs)
 
 1. **LLM para extração semântica vs. Código determinístico para decisão (`app/ai/llm_client.py` + `app/ai/rules.py`):**
-   O Gemini extrai apenas sinais estruturados (`intent`, `urgency`, `company_size`, `budget_signal`, `prompt_injection_detected`, `cited_doc_ids`) via `LeadExtraction`, validados pelo parser defensivo (`parse_and_validate_extraction`) que descarta qualquer `doc_id` alucinado e faz fallback seguro em caso de erro da API. A pontuação final (`0..100`), a rota (`enterprise_sales`, `commercial_sdr`, `support_triage`, `self_service`, `security_quarantine`) e o SLA são calculados em Python puro pela função `evaluate_lead`, garantindo auditabilidade total e **0% de chance de prompt injection aprovar score 100**.
+   O Gemini extrai apenas sinais estruturados (`intent`, `urgency`, `company_size`, `budget_signal`, `prompt_injection_detected`, `cited_doc_ids`) via `LeadExtraction`, validados pelo parser defensivo (`parse_and_validate_extraction`) que descarta qualquer `doc_id` alucinado e faz fallback seguro em caso de erro da API. A pontuação final (`0..100`), a rota (`enterprise_sales`, `commercial_sdr`, `support_triage`, `self_service`, `security_quarantine`) e o SLA são calculados em Python puro pela função `evaluate_lead`, garantindo auditabilidade total e **0% de chance de prompt injection detectado aprovar score 100**.
 2. **Idempotência atômica em PostgreSQL (`app/webhooks/crm.py`):**
    Em vez de locks em memória (que falham em múltiplos containers) ou cache volátil, o endpoint `POST /webhooks/crm` valida a assinatura `X-LeadPulse-Signature` (HMAC SHA-256) e executa `INSERT ... ON CONFLICT (event_id) DO NOTHING` na tabela `webhook_events`. Replays concorrentes retornam `duplicate=true` sem reprocessar IA nem duplicar o lead.
-3. **Hybrid RAG em um único banco PostgreSQL (`app/db/rag.py`):**
-   Combina busca vetorial (`pgvector` `<=>` cosine distance) com Full-Text Search nativo do Postgres (`to_tsvector('portuguese', ...)` + `plainto_tsquery`) unificados via **Reciprocal Rank Fusion (RRF)** (`1 / (60 + rank)`). Elimina a necessidade de manter um vector store separado em produção e reduz custos operacionais.
+3. **Hybrid RAG em um único banco PostgreSQL (`app/db/models.py` + `app/db/rag.py`):**
+   Combina busca vetorial (`pgvector` `<=>` cosine distance) com Full-Text Search nativo do Postgres (`to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(content, ''))` em `app/db/models.py` + `websearch_to_tsquery('simple', ...)` com fallback OR via `to_tsquery('simple', ...)` em `app/db/rag.py`), unificados via **Reciprocal Rank Fusion (RRF)** (`1 / (60 + rank)`). O dicionário `'simple'` trata termos em português, inglês e códigos técnicos (`LGPD`, `SLA-4H`) de forma consistente, eliminando a necessidade de um vector store separado em produção.
 4. **Cloud Stateless na AWS ECS Fargate (`infra/ecs-task-definition.json` + `.github/workflows/ci-cd-ecs.yml`):**
    Container enxuto (`python:3.12-slim` multi-stage, usuário não-root `appuser`, `0.25 vCPU`, `512 MB RAM`) com healthcheck em `/health`, segredos injetados via **AWS SSM Parameter Store**, logs JSON no **CloudWatch** (`/ecs/leadpulse-mcp`) e trilha de auditoria no **Amazon S3** (com fallback local automático em `.local_s3/` quando rodando fora da AWS).
 
@@ -51,7 +51,7 @@ flowchart LR
 
 ## Resultados da Suíte de Evals Automatizada
 
-Os testes de qualidade, grounding e segurança rodam em todo push/PR via `pytest evals/ -v` sobre 20 cenários rotulados (`evals/dataset.json`), gerando relatório auditável em JSON (`evals/reports/latest-{mode}.json`):
+Os testes de qualidade, grounding e segurança rodam em todo push/PR via `pytest evals/ -v` sobre 20 cenários rotulados (`evals/dataset.json`), gerando relatório auditável em JSON gravado pela chave `evals/reports/latest-{mode}.json` no `AuditStorage` (salvo localmente em `.local_s3/evals/reports/latest-{mode}.json` quando `AWS_S3_BUCKET` não está definido):
 
 | Métrica | Meta mínima | Resultado verificado (`EVAL_MODE=deterministic`) |
 | --- | --- | --- |
