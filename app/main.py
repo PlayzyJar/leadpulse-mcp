@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.db.session import check_db_health, init_db
 from app.logging_config import configure_logging, get_logger
+from app.webhooks.crm import router as crm_router
 
 logger = get_logger("leadpulse.api")
 
@@ -35,6 +36,8 @@ def create_app() -> FastAPI:
                 content={"status": "degraded", "database": "error"},
             )
         return {"status": "ok", "database": "ok"}
+
+    application.include_router(crm_router)
 
     return application
 
