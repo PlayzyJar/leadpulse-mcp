@@ -2,11 +2,13 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
 from sqlalchemy import func, select
 
 from app.config import get_settings
 from app.db.models import Lead, WebhookEvent
 from app.storage.s3_audit import AuditStorage
+from app.webhooks.crm import get_triage_extractor, set_triage_extractor
 from app.webhooks.security import compute_hmac_signature
 
 
@@ -36,6 +38,13 @@ def test_webhook_rejects_missing_or_invalid_hmac_signature(client):
         headers={"X-LeadPulse-Signature": "sha256=invalid"},
     )
     assert resp_bad.status_code == 401
+
+    resp_non_ascii = client.post(
+        "/webhooks/crm",
+        json=payload,
+        headers=[(b"x-leadpulse-signature", b"sha256=\xe9\xff")],
+    )
+    assert resp_non_ascii.status_code == 401
 
 
 def test_webhook_rejects_malformed_json_or_missing_fields_with_422(client):
@@ -159,3 +168,77 @@ def test_audit_storage_falls_back_to_local_when_bucket_empty_or_s3_errors(tmp_pa
     fallback_path = fallback_audit.write_json("audit/test/evt-2.json", {"event_id": "evt-2"})
     assert Path(fallback_path).exists()
     assert json.loads(Path(fallback_path).read_text(encoding="utf-8")) == {"event_id": "evt-2"}
+
+    with pytest.raises(ValueError, match="Invalid audit key path"):
+        local_audit.write_json("../escape.json", {"event_id": "evt-bad"})
+
+
+def test_webhook_rejects_path_traversal_event_id_with_422(client):
+    for bad_event_id in ("../../escape", "evt/slash", "evt..dotdot"):
+        payload = {
+            "event_id": bad_event_id,
+            "source": "simulator",
+            "email": "sec@acme.com",
+            "company": "Acme",
+            "message": "Enterprise inquiry",
+        }
+        raw, headers = _signed_headers(payload)
+        resp = client.post("/webhooks/crm", content=raw, headers=headers)
+        assert resp.status_code == 422
+
+
+def test_webhook_audit_failure_does_not_fail_committed_lead_response(client, monkeypatch):
+    def _broken_write(self, key, payload):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(AuditStorage, "write_json", _broken_write)
+    payload = {
+        "event_id": "evt-audit-err-1",
+        "source": "hubspot",
+        "email": "audit@acme.com",
+        "company": "Acme",
+        "message": "Precisamos de demo.",
+    }
+    raw, headers = _signed_headers(payload)
+    resp = client.post("/webhooks/crm", content=raw, headers=headers)
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "processed"
+
+
+def test_webhook_marks_failed_event_and_returns_409_on_replay(client, db_session):
+    original = get_triage_extractor()
+
+    def _failing_extractor(_db, _message):
+        raise RuntimeError("transient extractor failure")
+
+    payload = {
+        "event_id": "evt-fail-1",
+        "source": "hubspot",
+        "email": "fail@acme.com",
+        "company": "Acme",
+        "message": "Teste de falha.",
+    }
+    raw, headers = _signed_headers(payload)
+
+    set_triage_extractor(_failing_extractor)
+    try:
+        with pytest.raises(RuntimeError, match="transient extractor failure"):
+            client.post("/webhooks/crm", content=raw, headers=headers)
+    finally:
+        set_triage_extractor(original)
+
+    db_session.expire_all()
+    event_row = db_session.scalar(
+        select(WebhookEvent).where(WebhookEvent.event_id == "evt-fail-1")
+    )
+    assert event_row is not None
+    assert event_row.status == "failed"
+
+    replay = client.post("/webhooks/crm", content=raw, headers=headers)
+    assert replay.status_code == 409
+    assert replay.json() == {
+        "event_id": "evt-fail-1",
+        "duplicate": True,
+        "status": "failed",
+        "lead": None,
+    }

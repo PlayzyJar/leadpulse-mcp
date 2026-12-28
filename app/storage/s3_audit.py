@@ -36,7 +36,10 @@ class AuditStorage:
                     extra={"key": key, "bucket": self.bucket, "error": str(exc)},
                 )
 
-        target = self.local_dir / key
+        local_root = self.local_dir.resolve()
+        target = (local_root / key).resolve()
+        if target == local_root or not target.is_relative_to(local_root):
+            raise ValueError("Invalid audit key path")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(serialized)
         return str(target)

@@ -4,10 +4,10 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -56,11 +56,18 @@ def get_triage_extractor() -> TriageExtractorFn:
 
 
 class CRMWebhookPayload(BaseModel):
-    event_id: str = Field(..., min_length=1, max_length=128)
+    event_id: str = Field(..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
     source: str = Field(default="hubspot", min_length=1, max_length=64)
     email: str = Field(..., min_length=3, max_length=255)
     company: str = Field(..., min_length=1, max_length=255)
     message: str = Field(..., min_length=1, max_length=5000)
+
+    @field_validator("event_id")
+    @classmethod
+    def validate_event_id_no_parent_traversal(cls, value: str) -> str:
+        if ".." in value:
+            raise ValueError("event_id must not contain '..'")
+        return value
 
 
 class LeadResponse(BaseModel):
@@ -93,18 +100,22 @@ class WebhookResponse(BaseModel):
     lead: LeadResponse | None = None
 
 
+async def get_raw_body(request: Request) -> bytes:
+    """Read raw request body bytes asynchronously for sync webhook processing."""
+    return await request.body()
+
+
 @router.post("/webhooks/crm", response_model=WebhookResponse)
-async def receive_crm_webhook(
-    request: Request,
+def receive_crm_webhook(
+    raw_body: bytes = Depends(get_raw_body),
+    x_leadpulse_signature: str | None = Header(default=None, alias="X-LeadPulse-Signature"),
     db: Session = Depends(get_db),
 ):
     """Receive an HMAC-signed CRM webhook, enforce DB idempotency, triage, and audit."""
     started = time.perf_counter()
     settings = get_settings()
-    raw_body = await request.body()
-    signature = request.headers.get("X-LeadPulse-Signature")
 
-    if not verify_hmac_signature(raw_body, signature, settings.webhook_secret):
+    if not verify_hmac_signature(raw_body, x_leadpulse_signature, settings.webhook_secret):
         logger.warning("webhook_invalid_signature")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -151,6 +162,20 @@ async def receive_crm_webhook(
                 duplicate=True,
                 status="processed",
                 lead=LeadResponse.model_validate(existing_lead) if existing_lead else None,
+            )
+        if existing_event and existing_event.status == "failed":
+            logger.warning(
+                "webhook_duplicate_failed",
+                extra={"event_id": payload.event_id, "duplicate": True},
+            )
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={
+                    "event_id": payload.event_id,
+                    "duplicate": True,
+                    "status": "failed",
+                    "lead": None,
+                },
             )
         logger.info(
             "webhook_duplicate_in_flight",
@@ -215,17 +240,23 @@ async def receive_crm_webhook(
         region=settings.aws_region,
         local_dir=settings.local_audit_dir,
     )
-    audit.write_json(
-        f"audit/webhooks/{date_prefix}/{payload.event_id}.json",
-        {
-            "event_id": payload.event_id,
-            "source": payload.source,
-            "payload": payload.model_dump(),
-            "decision": decision.model_dump(),
-            "llm_fallback_used": fallback_used,
-            "latency_ms": latency_ms,
-        },
-    )
+    try:
+        audit.write_json(
+            f"audit/webhooks/{date_prefix}/{payload.event_id}.json",
+            {
+                "event_id": payload.event_id,
+                "source": payload.source,
+                "payload": payload.model_dump(),
+                "decision": decision.model_dump(),
+                "llm_fallback_used": fallback_used,
+                "latency_ms": latency_ms,
+            },
+        )
+    except Exception as exc:
+        logger.warning(
+            "audit_write_failed",
+            extra={"event_id": payload.event_id, "error": str(exc)},
+        )
 
     logger.info(
         "webhook_processed",

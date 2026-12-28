@@ -13,4 +13,7 @@ def verify_hmac_signature(raw_body: bytes, signature: str | None, secret: str) -
     if not signature or not secret:
         return False
     expected = compute_hmac_signature(raw_body, secret)
-    return hmac.compare_digest(expected, signature.strip())
+    return hmac.compare_digest(
+        expected.encode("utf-8"),
+        signature.strip().encode("utf-8"),
+    )
