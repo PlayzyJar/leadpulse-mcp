@@ -33,8 +33,16 @@ class JsonLLMTransport(Protocol):
 class GoogleGenAITransport:
     """Google Gemini transport using Structured Outputs for LeadExtraction JSON."""
 
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash"):
-        self.client = genai.Client(api_key=api_key)
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-2.5-flash",
+        timeout_ms: int = 15_000,
+    ):
+        self.client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=timeout_ms),
+        )
         self.model = model
 
     def generate_json(self, system_prompt: str, user_prompt: str) -> str:
@@ -125,7 +133,8 @@ def extract_lead_with_rag(db: Session, message: str) -> tuple[LeadExtraction, bo
     settings = get_settings()
     try:
         embedder = get_embedding_provider()
-        chunks = hybrid_search_rag(db, message, embedder, top_k=4)
+        with db.begin_nested():
+            chunks = hybrid_search_rag(db, message, embedder, top_k=4)
     except Exception as exc:
         logger.warning("rag_retrieval_error_using_empty_context", extra={"error": str(exc)})
         chunks = []
