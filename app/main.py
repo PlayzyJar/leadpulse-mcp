@@ -1,14 +1,29 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from app.ai.schemas import RetrievedChunk
 from app.config import get_settings
-from app.db.session import check_db_health, init_db
+from app.db.rag import get_embedding_provider, hybrid_search_rag
+from app.db.session import check_db_health, get_db, init_db
 from app.logging_config import configure_logging, get_logger
 from app.webhooks.crm import router as crm_router
 
 logger = get_logger("leadpulse.api")
+
+
+class RagSearchRequest(BaseModel):
+    query: str = Field(..., min_length=3, max_length=500)
+    top_k: int = Field(default=4, ge=1, le=10)
+
+
+class RagSearchResponse(BaseModel):
+    query: str
+    count: int
+    results: list[RetrievedChunk]
 
 
 def create_app() -> FastAPI:
@@ -36,6 +51,16 @@ def create_app() -> FastAPI:
                 content={"status": "degraded", "database": "error"},
             )
         return {"status": "ok", "database": "ok"}
+
+    @application.post("/rag/search", response_model=RagSearchResponse)
+    def rag_search(payload: RagSearchRequest, db: Session = Depends(get_db)):
+        embedder = get_embedding_provider()
+        results = hybrid_search_rag(db, payload.query, embedder, top_k=payload.top_k)
+        return RagSearchResponse(
+            query=payload.query,
+            count=len(results),
+            results=results,
+        )
 
     application.include_router(crm_router)
 
